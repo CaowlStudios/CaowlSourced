@@ -1,0 +1,23 @@
+{
+  "name": "@caowlsourced/verifier",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "self-pass": "tsx src/self-pass.ts",
+    "test": "tsx src/three-axis.test.ts"
+  },
+  "dependencies": {
+    "pixelmatch": "^6.0.0",
+    "playwright-core": "^1.52.0",
+    "pngjs": "^7.0.0"
+  },
+  "devDependencies": {
+    "@types/pngjs": "^6.0.5",
+    "gsap": "^3.12.7"
+  }
+}

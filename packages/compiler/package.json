@@ -1,0 +1,16 @@
+{
+  "name": "@caowlsourced/compiler",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "echo 'Phase 1 compiler tests pending'"
+  },
+  "dependencies": {
+    "@caowlsourced/core": "workspace:*"
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "name": "caowlsourced",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "1:1 GSAP-to-open-source component converter with clean-room MIT runtime and twin-browser verification oracle.",
+  "license": "MIT",
+  "scripts": {
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "self-pass": "pnpm --filter @caowlsourced/verifier self-pass",
+    "bench": "pnpm --filter @caowlsourced/cli bench"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3"
+  }
+}

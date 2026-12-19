@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.turbo/
+*.log
+tmp/
+.verification-out/
+coverage/
+.DS_Store

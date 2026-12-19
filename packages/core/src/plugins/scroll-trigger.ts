@@ -143,6 +143,7 @@ export class ScrollDriverInstance {
   public isActive = false;
   public direction = 1;
   public killed = false;
+  public disabled = false;
 
   private prevScroll = 0;
   private prevScrollTime = 0;
@@ -255,7 +256,7 @@ export class ScrollDriverInstance {
   }
 
   public update(isRefresh = false): void {
-    if (this.killed || typeof window === 'undefined') return;
+    if (this.killed || this.disabled || typeof window === 'undefined') return;
     const scrollY = getScrollerScrollY(this.scroller);
     const now = performance.now();
     const dt = Math.max(0.008, (now - this.prevScrollTime) / 1000);
@@ -376,6 +377,19 @@ export class ScrollDriverInstance {
       case 'none':
       default: break;
     }
+  }
+
+  public disable(revert = false): void {
+    this.disabled = true;
+    this.scrubTween?.kill();
+    if (revert && this.animation) {
+      this.animation.progress(0, true);
+    }
+  }
+
+  public enable(): void {
+    this.disabled = false;
+    this.refresh();
   }
 
   public kill(): void {

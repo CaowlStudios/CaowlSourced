@@ -1198,6 +1198,10 @@ export class MotionContext {
     this.animations.push(anim);
   }
 
+  public getTweens(): BaseAnimation[] {
+    return this.animations.slice();
+  }
+
   public trackCleanup(fn: () => void): void {
     this.cleanups.push(fn);
   }

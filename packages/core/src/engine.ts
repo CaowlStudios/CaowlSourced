@@ -111,6 +111,7 @@ function untrackTargetTween(target: object, tween: Tween): void {
 // --- Master Ticker ---
 class Ticker {
   private callbacks: TickerCallback[] = [];
+  private lazyFlushes: Array<() => void> = [];
   private rafId: number | null = null;
   private lastNow = 0;
   private startNow = 0;
@@ -126,6 +127,11 @@ class Ticker {
     this.rafId = requestAnimationFrame(this.tick);
   }
 
+  public scheduleLazyFlush(fn: () => void): void {
+    this.lazyFlushes.push(fn);
+    this.ensureRunning();
+  }
+
   private tick = (nowArg?: number): void => {
     if (!this.running) return;
     const now = typeof nowArg === 'number' && Number.isFinite(nowArg) ? nowArg : performance.now();
@@ -136,6 +142,13 @@ class Ticker {
 
     // Advance animations and custom ticker listeners only when time has actually elapsed (never pass dtMs === 0)
     if (dtMs > 0) {
+      if (this.lazyFlushes.length > 0) {
+        const flushes = this.lazyFlushes.splice(0, this.lazyFlushes.length);
+        for (const fn of flushes) {
+          try { fn(); } catch { /* ignore */ }
+        }
+      }
+
       const snapshot = Array.from(activeAnimations);
       for (const anim of snapshot) {
         if (anim.parent || anim._paused || anim._killed) continue;
@@ -152,7 +165,7 @@ class Ticker {
       }
     }
 
-    if (activeAnimations.size > 0 || this.callbacks.length > 0) {
+    if (activeAnimations.size > 0 || this.callbacks.length > 0 || this.lazyFlushes.length > 0) {
       this.rafId = requestAnimationFrame(this.tick);
     } else {
       this.running = false;
@@ -375,8 +388,8 @@ export abstract class BaseAnimation {
   public totalProgress(): number;
   public totalProgress(value: number, suppressEvents?: boolean): this;
   public totalProgress(value?: number, suppressEvents = false): number | this {
-    const td = this.totalDuration();
-    if (value === undefined) return td > 0 ? Math.max(0, Math.min(1, this._totalTime / td)) : 1;
+    const td = this._repeat === -1 ? this._duration : this.totalDuration();
+    if (value === undefined) return td > 0 ? Math.max(0, Math.min(1, (this._repeat === -1 ? this._time : this._totalTime) / td)) : 1;
     const clamped = Math.max(0, Math.min(1, value));
     this.renderAt(clamped * td, suppressEvents);
     return this;
@@ -401,7 +414,14 @@ export abstract class BaseAnimation {
 
   public _step(dtSec: number): void {
     const scaled = dtSec * this._timeScale * (this._reversed ? -1 : 1);
-    const nextTotal = this._totalTime + scaled;
+    let nextTotal = this._totalTime + scaled;
+    // Infinite repeat animations with negative timeScale wrap cleanly instead of freezing at 0
+    if (this._repeat === -1 && this._duration > 0 && scaled < 0 && nextTotal < 0) {
+      const cycle = this._duration + this._repeatDelay;
+      if (cycle > 0) {
+        nextTotal = ((nextTotal % cycle) + cycle) % cycle;
+      }
+    }
     this.renderAt(nextTotal, false);
   }
 
@@ -525,16 +545,16 @@ export class Tween extends BaseAnimation {
     const stCfg = mergedVars.scrollTrigger ?? mergedVars.scrollDriver;
     if (stCfg && scrollHook) {
       this.scrollTrigger = scrollHook(this, stCfg);
-    } else if (!this.parent && !this._paused && kind !== 'set') {
+    } else if (!skipImmediateRender && !this.parent && !this._paused && kind !== 'set') {
       this._totalTime = -this._delay;
       activeAnimations.add(this);
       ticker.wake();
-    } else if (kind === 'set' && !this._delay && !stCfg) {
+    } else if (!skipImmediateRender && kind === 'set' && !this._delay && !stCfg) {
       this.ensureInitialized();
       this.applyProgress(1);
       this._completed = true;
       this.fireCallback('onComplete');
-    } else if (kind === 'set' && this._delay > 0) {
+    } else if (!skipImmediateRender && kind === 'set' && this._delay > 0) {
       this._totalTime = -this._delay;
       activeAnimations.add(this);
       ticker.wake();
@@ -788,6 +808,7 @@ export class Tween extends BaseAnimation {
     if (rawTotalTime < 0) {
       if (this._started && this.initialized) {
         this._time = 0;
+        this._completed = false;
         this.applyProgress(0, true);
       }
       this._totalTime = rawTotalTime;
@@ -978,7 +999,13 @@ export class Timeline extends BaseAnimation {
     this.recentChild = child;
     const end = child._startTime + child.totalDuration();
     if (end < 1e11 && end > this._duration) this._duration = end;
-    if (this.scrollTrigger) this.scheduleScrollSync();
+    if (this.scrollTrigger) {
+      this.scheduleScrollSync();
+    } else if (child instanceof Tween && child._wantsImmediateRender()) {
+      ticker.scheduleLazyFlush(() => {
+        if (!this._killed && !child._killed) child._applyImmediateStart();
+      });
+    }
     return this;
   }
 

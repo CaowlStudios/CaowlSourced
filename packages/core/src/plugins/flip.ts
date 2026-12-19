@@ -172,10 +172,16 @@ export const LayoutFlip = {
     const dr = dst.getBoundingClientRect();
     const dx = dr.left - sr.left;
     const dy = dr.top - sr.top;
-    const sx = sr.width > 0 ? dr.width / sr.width : 1;
-    const sy = sr.height > 0 ? dr.height / sr.height : 1;
-    setProperty(src, 'transformOrigin', '0 0');
-    tl.to(src, { x: dx, y: dy, scaleX: sx, scaleY: sy, duration: vars.duration ?? 0.5, ease: vars.ease ?? 'power1.out' });
+    const dur = typeof vars.duration === 'number' ? vars.duration : 0.5;
+    const ease = vars.ease ?? 'power1.out';
+    if (vars.scale === true) {
+      const sx = sr.width > 0 ? dr.width / sr.width : 1;
+      const sy = sr.height > 0 ? dr.height / sr.height : 1;
+      setProperty(src, 'transformOrigin', '0 0');
+      tl.to(src, { x: dx, y: dy, scaleX: sx, scaleY: sy, duration: dur, ease });
+    } else {
+      tl.to(src, { x: dx, y: dy, width: dr.width, height: dr.height, duration: dur, ease });
+    }
     return tl;
   },
 

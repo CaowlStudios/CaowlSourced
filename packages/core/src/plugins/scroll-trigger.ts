@@ -205,7 +205,7 @@ export class ScrollDriverInstance {
   /** Re-apply current scroll progress to the bound animation (called when Timeline children are added after construction). */
   public syncAnimation(): void {
     if (this.killed || !this.animation) return;
-    if (this.vars.scrub) {
+    if (this.vars.scrub !== undefined && this.vars.scrub !== false) {
       this.smoothProgress = this.progress;
       this.scrubProxy.p = this.progress;
       this.animation.progress(this.progress, false);
@@ -268,6 +268,7 @@ export class ScrollDriverInstance {
     const rawP = (scrollY - this.start) / span;
     const clampedP = Math.max(0, Math.min(1, rawP));
     const wasActive = this.isActive;
+    const prevProgress = this.progress;
     const nowActive = scrollY >= this.start && scrollY <= this.end;
 
     this.progress = clampedP;
@@ -294,8 +295,9 @@ export class ScrollDriverInstance {
       }
     }
 
-    // Drive scrubbed animation (immediate on scrub:true or initial refresh; exact power3.out tween on numeric scrub)
-    if (this.vars.scrub === true || (typeof this.vars.scrub === 'number' && (isRefresh || !this.initialSynced))) {
+    // Drive scrubbed animation (immediate on scrub: true/0 or initial refresh; exact expo.out tween on numeric scrub)
+    const isImmediateScrub = this.vars.scrub === true || this.vars.scrub === 0;
+    if (isImmediateScrub || (typeof this.vars.scrub === 'number' && this.vars.scrub > 0 && (isRefresh || !this.initialSynced))) {
       this.initialSynced = true;
       this.scrubTween?.kill();
       this.smoothProgress = clampedP;
@@ -308,7 +310,7 @@ export class ScrollDriverInstance {
         this.scrubTween = to(this.scrubProxy, {
           p: targetP,
           duration: this.vars.scrub,
-          ease: 'power3.out',
+          ease: 'expo.out',
           overwrite: true,
           onUpdate: () => {
             this.smoothProgress = this.scrubProxy.p;
@@ -354,11 +356,13 @@ export class ScrollDriverInstance {
       }
     }
 
-    this.vars.onUpdate?.(this);
+    if (!isRefresh || Math.abs(clampedP - prevProgress) > 1e-6 || wasActive !== nowActive) {
+      this.vars.onUpdate?.(this);
+    }
   }
 
   private applyToggleAction(idx: number): void {
-    if (this.vars.scrub || !this.animation) return;
+    if ((this.vars.scrub !== undefined && this.vars.scrub !== false) || !this.animation) return;
     const actions = (this.vars.toggleActions ?? 'play none none none').split(/\s+/);
     const act = actions[idx] ?? 'none';
     switch (act) {

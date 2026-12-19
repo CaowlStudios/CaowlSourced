@@ -18,7 +18,7 @@ const IDENT_MAP: Record<string, string> = {
   CustomEase: 'CustomCurve',
   CustomBounce: 'CustomBounceCurve',
   CustomWiggle: 'CustomWiggleCurve',
-  SplitText: 'TextSplitterAPI',
+  SplitText: 'TextSplitter',
   Flip: 'LayoutFlip',
   Draggable: 'DragController',
   InertiaPlugin: 'InertiaEngine',
@@ -47,11 +47,6 @@ function stripGsapImportsAndRegister(src: string): { code: string; stripped: num
     stripped++;
     return '/* plugins registered via @caowlsourced/core */';
   });
-  // Handle `new SplitText(...)` -> `new TextSplitter(...)`
-  code = code.replace(/\bnew\s+SplitText\s*\(/g, () => {
-    stripped++;
-    return 'new TextSplitter(';
-  });
   return { code, stripped };
 }
 
@@ -65,19 +60,21 @@ export function lowerGsapToOpenMotion(sourceJs: string, options: { unwrapDomRead
   let rewrites = stripped;
   const usedImports = new Set<string>(['om']);
 
-  // Normalize `window.gsap` -> `gsap` so the scanner maps it cleanly to `om`
-  let src = prepped.replace(/\bwindow\.gsap\b/g, 'gsap');
-  src = src.replace(/\bwindow\.ScrollTrigger\b/g, 'ScrollTrigger');
+  // Normalize `window.gsap` / `window.ScrollTrigger` so the scanner maps them cleanly
+  let src = prepped
+    .replace(/\bwindow\.gsap\b/g, 'gsap')
+    .replace(/\bwindow\.ScrollTrigger\b/g, 'ScrollTrigger');
 
-  // Optionally unwrap document.addEventListener("DOMContentLoaded", () => { ... })
+  // Rewrite `document.addEventListener('DOMContentLoaded', fn)` -> `om.onReady(fn)` so converted
+  // components work BOTH in static HTML and when mounted late inside React `useLayoutEffect` or Quill sections!
   if (options.unwrapDomReady) {
     src = src.replace(
-      /document\.addEventListener\(\s*['"]DOMContentLoaded['"]\s*,\s*(?:\(\s*\)\s*=>|function\s*\(\s*\))\s*\{/,
-      '(() => {',
+      /\b(?:document|window)\.addEventListener\s*\(\s*['"]DOMContentLoaded['"]\s*,\s*/g,
+      () => {
+        rewrites++;
+        return 'om.onReady(';
+      },
     );
-    // Only close if we actually unwrapped — match is paired with original closing `);` -> `})();`
-    // Leave safe as `(() => { ... });` wrapped by outer IIFE if needed; safer approach:
-    src = prepped.replace(/\bwindow\.gsap\b/g, 'gsap').replace(/\bwindow\.ScrollTrigger\b/g, 'ScrollTrigger');
   }
 
   let out = '';
@@ -104,6 +101,39 @@ export function lowerGsapToOpenMotion(sourceJs: string, options: { unwrapDomRead
       out += src.slice(i, end + 2);
       i = end + 2;
       continue;
+    }
+
+    // Regex literal (e.g. /'/g) when `/` follows an expression-start token
+    if (ch === '/' && next !== '/' && next !== '*') {
+      let prevIdx = out.length - 1;
+      while (prevIdx >= 0 && /\s/.test(out[prevIdx]!)) prevIdx--;
+      const prevCh = prevIdx >= 0 ? out[prevIdx]! : '';
+      const canStartRegex =
+        prevIdx < 0 ||
+        '(=,:;[!?&|{+*-~^%<>'.includes(prevCh) ||
+        /\b(?:return|case|throw|in|of|typeof|void|delete|new|else)\s*$/.test(out.slice(Math.max(0, prevIdx - 12), prevIdx + 1));
+      if (canStartRegex) {
+        let j = i + 1;
+        let inClass = false;
+        let closed = false;
+        while (j < len && src[j] !== '\n') {
+          if (src[j] === '\\') { j += 2; continue; }
+          if (src[j] === '[') inClass = true;
+          else if (src[j] === ']') inClass = false;
+          else if (src[j] === '/' && !inClass) {
+            j++;
+            while (j < len && /[a-z]/i.test(src[j]!)) j++;
+            closed = true;
+            break;
+          }
+          j++;
+        }
+        if (closed) {
+          out += src.slice(i, j);
+          i = j;
+          continue;
+        }
+      }
     }
 
     // Single or double quoted string
@@ -217,12 +247,6 @@ export function lowerGsapToOpenMotion(sourceJs: string, options: { unwrapDomRead
   // Flag `om.from(` for explicit fromTo conversion awareness
   if (/\bom\.from\s*\(/.test(out)) {
     warnings.push('Contains .from() call — consider running dynamic rest-state capture to emit explicit fromTo() for zero-FOUC SSR parity.');
-  }
-
-  // Note: Ensure SplitText.create vs new SplitText both stay valid
-  if (usedImports.has('TextSplitterAPI') || usedImports.has('TextSplitter')) {
-    usedImports.add('TextSplitterAPI');
-    usedImports.add('TextSplitter');
   }
 
   return {

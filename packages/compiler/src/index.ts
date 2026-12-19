@@ -36,7 +36,7 @@ export interface ConvertResult {
 export function convertComponent(input: ConvertInput, options: ConvertOptions = {}): ConvertResult {
   const target: OutputTarget = options.target ?? 'react-tailwind';
   const analysis = analyzeGsapSource(input.js, input.html);
-  const lowered = lowerGsapToOpenMotion(input.js);
+  const lowered = lowerGsapToOpenMotion(input.js, { unwrapDomReady: true });
 
   const emitterInput = {
     id: input.id,

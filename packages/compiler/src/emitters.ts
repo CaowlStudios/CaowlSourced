@@ -104,10 +104,12 @@ export function emitQuillSection(input: EmitterInput): EmittedArtifact {
   const slug = input.id.replace(/^[^/]+\//, '').replace(/[^a-z0-9-]+/gi, '-').toLowerCase();
   const importList = input.lowered.imports.join(', ');
 
-  // Scope DOM queries to section root when adapting to Quill's `q` context
+  // Scope DOM queries and global listeners to Quill's `q` context so teardown is total
   const quillBody = input.lowered.js
     .replace(/\bdocument\.querySelectorAll\s*\(/g, 'q.all(')
-    .replace(/\bdocument\.querySelector\s*\(/g, 'q.el(');
+    .replace(/\bdocument\.querySelector\s*\(/g, 'q.el(')
+    .replace(/\bwindow\.addEventListener\s*\(/g, 'q.on(window, ')
+    .replace(/\bdocument\.addEventListener\s*\(/g, 'q.on(document, ');
 
   // Strip Webflow boilerplate attributes for clean Quill markup
   const cleanHtml = input.html
@@ -134,6 +136,7 @@ const { ${importList} } = q.openMotion;
 const ctx = om.context(() => {
 ${indent(quillBody.trim(), 2)}
 }, q.section);
+if (q.editing && !q.play) ctx.settle();
 q.onCleanup(() => ctx.revert());
 </script>
 `;
@@ -183,6 +186,47 @@ ${input.lowered.js.trim()}
   };
 }
 
+const MOTION_OPTION_KEYS = new Set(['duration', 'delay', 'ease', 'repeat', 'repeatDelay', 'yoyo']);
+const MOTION_EASE_MAP: Record<string, string> = {
+  none: '"linear"',
+  linear: '"linear"',
+  'power1.out': '[0.25, 0.46, 0.45, 0.94]',
+  'power2.out': '[0.215, 0.61, 0.355, 1]',
+  'power3.out': '[0.165, 0.84, 0.44, 1]',
+  'power4.out': '[0.23, 1, 0.32, 1]',
+  'power2.inOut': '[0.645, 0.045, 0.355, 1]',
+  'power3.inOut': '[0.77, 0, 0.175, 1]',
+  'expo.out': '[0.19, 1, 0.22, 1]',
+  'sine.inOut': '[0.445, 0.05, 0.55, 0.95]',
+};
+
+function parseSimpleObjectEntries(body: string): Array<[string, string]> {
+  const entries: Array<[string, string]> = [];
+  for (const part of body.split(',')) {
+    const idx = part.indexOf(':');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim().replace(/^['"]|['"]$/g, '');
+    const v = part.slice(idx + 1).trim();
+    if (k && v) entries.push([k, v]);
+  }
+  return entries;
+}
+
+function mapMotionKey(k: string): string {
+  if (k === 'rotation' || k === 'rotationZ') return 'rotate';
+  return k;
+}
+
+function mapMotionOptionValue(k: string, v: string): [string, string] {
+  if (k === 'repeat' && v === '-1') return ['repeat', 'Infinity'];
+  if (k === 'yoyo' && v === 'true') return ['repeatType', '"reverse"'];
+  if (k === 'ease') {
+    const clean = v.replace(/^['"]|['"]$/g, '').toLowerCase();
+    return ['ease', MOTION_EASE_MAP[clean] ?? v];
+  }
+  return [k, v];
+}
+
 export function emitMotionTier1(input: EmitterInput): EmittedArtifact {
   const warnings = [...input.lowered.warnings];
   if (input.analysis.tier !== 'T1') {
@@ -192,13 +236,40 @@ export function emitMotionTier1(input: EmitterInput): EmittedArtifact {
     return emitReactTailwind(input);
   }
 
-  // Translate simple GSAP calls to MIT `motion` (motion.dev) syntax
+  // Translate simple Tier-1 gsap.fromTo / gsap.to calls into valid MIT `motion` animate(el, keyframes, options)
   let motionJs = input.rawJs
-    .replace(/\bgsap\.fromTo\s*\(\s*([^,]+),\s*\{([^}]+)\},\s*\{([^}]+)\}\s*\)/g, (_m, sel, fromObj, toObj) => {
-      return `animate(${sel.trim()}, /* from: {${fromObj.trim()}} */ {${toObj.trim()}})`;
+    .replace(/\bgsap\.fromTo\s*\(\s*([^,]+),\s*\{([^}]+)\},\s*\{([^}]+)\}\s*\)/g, (_m, sel, fromBody, toBody) => {
+      const fromMap = new Map(parseSimpleObjectEntries(fromBody));
+      const kfParts: string[] = [];
+      const optParts: string[] = [];
+      for (const [k, v] of parseSimpleObjectEntries(toBody)) {
+        if (MOTION_OPTION_KEYS.has(k)) {
+          const [ok, ov] = mapMotionOptionValue(k, v);
+          optParts.push(`${ok}: ${ov}`);
+        } else {
+          const mk = mapMotionKey(k);
+          const fv = fromMap.get(k);
+          kfParts.push(fv !== undefined ? `${mk}: [${fv}, ${v}]` : `${mk}: ${v}`);
+        }
+      }
+      return optParts.length
+        ? `animate(${sel.trim()}, { ${kfParts.join(', ')} }, { ${optParts.join(', ')} })`
+        : `animate(${sel.trim()}, { ${kfParts.join(', ')} })`;
     })
-    .replace(/\bgsap\.to\s*\(\s*([^,]+),\s*\{([^}]+)\}\s*\)/g, (_m, sel, vars) => {
-      return `animate(${sel.trim()}, {${vars.trim()}})`;
+    .replace(/\bgsap\.to\s*\(\s*([^,]+),\s*\{([^}]+)\}\s*\)/g, (_m, sel, toBody) => {
+      const kfParts: string[] = [];
+      const optParts: string[] = [];
+      for (const [k, v] of parseSimpleObjectEntries(toBody)) {
+        if (MOTION_OPTION_KEYS.has(k)) {
+          const [ok, ov] = mapMotionOptionValue(k, v);
+          optParts.push(`${ok}: ${ov}`);
+        } else {
+          kfParts.push(`${mapMotionKey(k)}: ${v}`);
+        }
+      }
+      return optParts.length
+        ? `animate(${sel.trim()}, { ${kfParts.join(', ')} }, { ${optParts.join(', ')} })`
+        : `animate(${sel.trim()}, { ${kfParts.join(', ')} })`;
     });
 
   const fullFile = `import { animate } from 'motion';

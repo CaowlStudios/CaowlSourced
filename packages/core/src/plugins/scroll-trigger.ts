@@ -12,7 +12,7 @@
  *  - `isInViewport`, `positionInViewport`, `getAll`, `getById`, `refresh`, `update`, `batch`
  *  - Automatic `ResizeObserver` refresh + Lenis (`__quillLenis`) hook
  */
-import { getActiveContext, setScrollHook, ticker, type BaseAnimation } from '../engine.js';
+import { getActiveContext, setScrollHook, to, type BaseAnimation } from '../engine.js';
 import { toArray } from '../utils.js';
 
 export interface ScrollDriverVars {
@@ -79,11 +79,18 @@ function parseEdgeFraction(tok: string): { frac: number; offsetPx: number } {
   return { frac, offsetPx };
 }
 
+function getMaxScroll(scroller: Window | Element, vh: number): number {
+  if (typeof document === 'undefined') return 0;
+  if (scroller === window) return Math.max(0, document.documentElement.scrollHeight - vh);
+  return Math.max(0, (scroller as Element).scrollHeight - vh);
+}
+
 function resolveEdgeScrollPos(
   spec: string | number | undefined,
   elTop: number,
   elHeight: number,
   vh: number,
+  maxScroll: number,
   fallbackStart: number,
   which: 'start' | 'end',
 ): number {
@@ -91,29 +98,37 @@ function resolveEdgeScrollPos(
     return which === 'start' ? elTop - vh : elTop + elHeight;
   }
   if (typeof spec === 'number') return spec;
-  const s = spec.trim();
+  let s = spec.trim();
+
+  // Unwrap GSAP clamp(...) syntax: clamps the resolved scroll coordinate into [0, maxScroll]
+  let clamped = false;
+  const clampMatch = s.match(/^clamp\((.+)\)$/i);
+  if (clampMatch?.[1]) {
+    clamped = true;
+    s = clampMatch[1].trim();
+  }
+
+  let resolved: number;
 
   // Relative "+=500" or "+=100%"
-  const rel = s.match(/^([+-])=([\d.]+)(%)?$/);
+  const rel = s.match(/^([+-])=\s*([\d.]+)(%)?$/);
   if (rel?.[1] && rel[2]) {
     const val = Number.parseFloat(rel[2]);
     const dist = rel[3] ? (val / 100) * vh : val;
-    return fallbackStart + (rel[1] === '+' ? dist : -dist);
+    resolved = fallbackStart + (rel[1] === '+' ? dist : -dist);
+  } else if (s.toLowerCase() === 'max') {
+    resolved = maxScroll;
+  } else {
+    // Two-part "elemEdge viewportEdge" (e.g. "top bottom", "center 80%")
+    const parts = s.split(/\s+/);
+    const elEdge = parseEdgeFraction(parts[0] ?? (which === 'start' ? 'top' : 'bottom'));
+    const vpEdge = parseEdgeFraction(parts[1] ?? (which === 'start' ? 'bottom' : 'top'));
+    const elPoint = elTop + elEdge.frac * elHeight + elEdge.offsetPx;
+    const vpPoint = vpEdge.frac * vh + vpEdge.offsetPx;
+    resolved = elPoint - vpPoint;
   }
 
-  // "max" keyword
-  if (s.toLowerCase() === 'max') {
-    if (typeof document === 'undefined') return 0;
-    return Math.max(0, document.documentElement.scrollHeight - vh);
-  }
-
-  // Two-part "elemEdge viewportEdge" (e.g. "top bottom", "center 80%")
-  const parts = s.split(/\s+/);
-  const elEdge = parseEdgeFraction(parts[0] ?? (which === 'start' ? 'top' : 'bottom'));
-  const vpEdge = parseEdgeFraction(parts[1] ?? (which === 'start' ? 'bottom' : 'top'));
-  const elPoint = elTop + elEdge.frac * elHeight + elEdge.offsetPx;
-  const vpPoint = vpEdge.frac * vh + vpEdge.offsetPx;
-  return elPoint - vpPoint;
+  return clamped ? Math.max(0, Math.min(maxScroll, resolved)) : resolved;
 }
 
 export class ScrollDriverInstance {
@@ -136,8 +151,11 @@ export class ScrollDriverInstance {
   private pinEl: HTMLElement | null = null;
   private pinSpacer: HTMLElement | null = null;
   private savedPinCss: string | null = null;
+  private pinBaseRect: { left: number; width: number; height: number } | null = null;
   private hasFiredOnce = false;
-  private scrubTickerCb: ((t: number, dtMs: number) => void) | null = null;
+  private initialSynced = false;
+  private scrubTween: BaseAnimation | null = null;
+  private scrubProxy = { p: 0 };
 
   constructor(vars: ScrollDriverVars, anim?: BaseAnimation | null) {
     this.vars = vars;
@@ -162,38 +180,20 @@ export class ScrollDriverInstance {
       if (target && target !== document.documentElement && target !== document.body) {
         this.pinEl = target;
         this.savedPinCss = target.getAttribute('style');
+        const rect = target.getBoundingClientRect();
+        this.pinBaseRect = { left: rect.left, width: rect.width, height: rect.height };
         if (vars.pinSpacing !== false && target.parentNode) {
           const spacer = document.createElement('div');
           spacer.setAttribute('data-caowl-pin-spacer', '');
-          const rect = target.getBoundingClientRect();
           spacer.style.position = 'relative';
           spacer.style.width = `${rect.width}px`;
           spacer.style.height = `${rect.height}px`;
+          spacer.style.boxSizing = 'border-box';
           target.parentNode.insertBefore(spacer, target);
           spacer.appendChild(target);
           this.pinSpacer = spacer;
         }
       }
-    }
-
-    // Damped scrub ticker if scrub is a number (seconds of smoothing)
-    if (typeof vars.scrub === 'number' && vars.scrub > 0) {
-      const smoothDur = vars.scrub;
-      this.scrubTickerCb = (_t, dtMs) => {
-        if (this.killed) return;
-        const diff = this.progress - this.smoothProgress;
-        if (Math.abs(diff) < 1e-4) {
-          if (this.smoothProgress !== this.progress) {
-            this.smoothProgress = this.progress;
-            this.animation?.progress(this.smoothProgress, false);
-          }
-          return;
-        }
-        const alpha = 1 - Math.exp(-(dtMs / 1000) / (smoothDur * 0.25));
-        this.smoothProgress += diff * Math.min(1, Math.max(0.01, alpha));
-        this.animation?.progress(this.smoothProgress, false);
-      };
-      ticker.add(this.scrubTickerCb);
     }
 
     instances.push(this);
@@ -202,9 +202,22 @@ export class ScrollDriverInstance {
     this.refresh();
   }
 
+  /** Re-apply current scroll progress to the bound animation (called when Timeline children are added after construction). */
+  public syncAnimation(): void {
+    if (this.killed || !this.animation) return;
+    if (this.vars.scrub) {
+      this.smoothProgress = this.progress;
+      this.scrubProxy.p = this.progress;
+      this.animation.progress(this.progress, false);
+    } else if (this.isActive) {
+      this.applyToggleAction(0);
+    }
+  }
+
   public refresh(): void {
     if (this.killed || typeof window === 'undefined') return;
     const vh = getViewportSize(this.scroller, Boolean(this.vars.horizontal));
+    const maxScroll = getMaxScroll(this.scroller, vh);
     const scrollY = getScrollerScrollY(this.scroller);
 
     const trgEl = this.pinSpacer ?? this.trigger;
@@ -215,16 +228,16 @@ export class ScrollDriverInstance {
     const rawStart = typeof this.vars.start === 'function' ? this.vars.start(this) : this.vars.start;
     const rawEnd = typeof this.vars.end === 'function' ? this.vars.end(this) : this.vars.end;
 
-    this.start = resolveEdgeScrollPos(rawStart, elTop, elHeight, vh, 0, 'start');
+    this.start = resolveEdgeScrollPos(rawStart, elTop, elHeight, vh, maxScroll, 0, 'start');
     const endEl = this.endTrigger ?? trgEl;
     const endRect = endEl ? endEl.getBoundingClientRect() : trgRect;
     const endTop = endRect.top + scrollY;
     const endHeight = endRect.height;
-    this.end = Math.max(this.start + 1, resolveEdgeScrollPos(rawEnd, endTop, endHeight, vh, this.start, 'end'));
+    this.end = Math.max(this.start + 1, resolveEdgeScrollPos(rawEnd, endTop, endHeight, vh, maxScroll, this.start, 'end'));
 
     if (this.pinSpacer) {
       const distance = Math.max(0, this.end - this.start);
-      const baseH = this.pinEl ? this.pinEl.getBoundingClientRect().height : elHeight;
+      const baseH = this.pinBaseRect?.height ?? elHeight;
       this.pinSpacer.style.paddingBottom = `${distance}px`;
       this.pinSpacer.style.height = `${baseH + distance}px`;
     }
@@ -233,7 +246,7 @@ export class ScrollDriverInstance {
       this.animation.invalidate();
     }
 
-    this.update();
+    this.update(true);
     this.vars.onRefresh?.(this);
   }
 
@@ -241,7 +254,7 @@ export class ScrollDriverInstance {
     return this.velocityPxPerSec;
   }
 
-  public update(): void {
+  public update(isRefresh = false): void {
     if (this.killed || typeof window === 'undefined') return;
     const scrollY = getScrollerScrollY(this.scroller);
     const now = performance.now();
@@ -260,25 +273,49 @@ export class ScrollDriverInstance {
     this.progress = clampedP;
     this.isActive = nowActive;
 
-    // Update pin positioning
+    // Update pin positioning while preserving layout width/left
     if (this.pinEl) {
       if (nowActive) {
         this.pinEl.style.position = 'fixed';
         this.pinEl.style.top = '0px';
+        if (this.pinBaseRect) {
+          this.pinEl.style.left = `${this.pinBaseRect.left}px`;
+          this.pinEl.style.width = `${this.pinBaseRect.width}px`;
+        }
         this.pinEl.style.zIndex = '10';
       } else if (scrollY > this.end) {
         this.pinEl.style.position = 'relative';
+        this.pinEl.style.left = '';
         this.pinEl.style.top = `${Math.max(0, this.end - this.start)}px`;
       } else {
         this.pinEl.style.position = '';
+        this.pinEl.style.left = '';
         this.pinEl.style.top = '';
       }
     }
 
-    // Drive scrubbed animation
-    if (this.vars.scrub === true) {
+    // Drive scrubbed animation (immediate on scrub:true or initial refresh; exact power3.out tween on numeric scrub)
+    if (this.vars.scrub === true || (typeof this.vars.scrub === 'number' && (isRefresh || !this.initialSynced))) {
+      this.initialSynced = true;
+      this.scrubTween?.kill();
       this.smoothProgress = clampedP;
+      this.scrubProxy.p = clampedP;
       this.animation?.progress(clampedP, false);
+    } else if (typeof this.vars.scrub === 'number' && this.vars.scrub > 0 && this.animation) {
+      const targetP = clampedP;
+      if (Math.abs(targetP - this.scrubProxy.p) > 1e-5) {
+        this.scrubTween?.kill();
+        this.scrubTween = to(this.scrubProxy, {
+          p: targetP,
+          duration: this.vars.scrub,
+          ease: 'power3.out',
+          overwrite: true,
+          onUpdate: () => {
+            this.smoothProgress = this.scrubProxy.p;
+            this.animation?.progress(this.smoothProgress, false);
+          },
+        });
+      }
     }
 
     // Toggle class support
@@ -342,7 +379,8 @@ export class ScrollDriverInstance {
     this.killed = true;
     const idx = instances.indexOf(this);
     if (idx >= 0) instances.splice(idx, 1);
-    if (this.scrubTickerCb) ticker.remove(this.scrubTickerCb);
+    this.scrubTween?.kill();
+    this.scrubTween = null;
 
     if (this.pinEl) {
       if (this.pinSpacer && this.pinSpacer.parentNode) {

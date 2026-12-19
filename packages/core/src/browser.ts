@@ -10,7 +10,7 @@ import * as core from './index.js';
   CustomCurve: core.CustomCurve,
   CustomBounceCurve: core.CustomBounceCurve,
   CustomWiggleCurve: core.CustomWiggleCurve,
-  TextSplitter: core.TextSplitterInstance,
+  TextSplitter: core.TextSplitter,
   TextSplitterAPI: core.TextSplitter,
   LayoutFlip: core.LayoutFlip,
   DragController: core.DragController,

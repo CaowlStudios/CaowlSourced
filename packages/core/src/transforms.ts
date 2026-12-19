@@ -114,9 +114,10 @@ export function getTransformState(el: Element): TransformState {
           const [a, b, c, d, tx, ty] = v as [number, number, number, number, number, number];
           st.x = tx;
           st.y = ty;
-          st.scaleX = Math.hypot(a, b) || 1;
-          st.scaleY = Math.hypot(c, d) || 1;
-          st.rotation = (Math.atan2(b, a) * 180) / Math.PI;
+          const det = a * d - b * c;
+          st.scaleX = Math.hypot(a, b);
+          st.scaleY = Math.hypot(c, d) * (det < 0 ? -1 : 1);
+          st.rotation = st.scaleX > 1e-6 ? (Math.atan2(b, a) * 180) / Math.PI : 0;
         }
       } else {
         const m3d = raw.match(/^matrix3d\(([^)]+)\)$/);
@@ -126,9 +127,10 @@ export function getTransformState(el: Element): TransformState {
             st.x = v[12]!;
             st.y = v[13]!;
             st.z = v[14]!;
-            st.scaleX = Math.hypot(v[0]!, v[1]!, v[2]!) || 1;
-            st.scaleY = Math.hypot(v[4]!, v[5]!, v[6]!) || 1;
-            st.rotation = (Math.atan2(v[1]!, v[0]!) * 180) / Math.PI;
+            st.scaleX = Math.hypot(v[0]!, v[1]!, v[2]!);
+            st.scaleY = Math.hypot(v[4]!, v[5]!, v[6]!);
+            st.scaleZ = Math.hypot(v[8]!, v[9]!, v[10]!);
+            st.rotation = st.scaleX > 1e-6 ? (Math.atan2(v[1]!, v[0]!) * 180) / Math.PI : 0;
           }
         }
       }
@@ -137,6 +139,28 @@ export function getTransformState(el: Element): TransformState {
 
   stateStore.set(el, st);
   return st;
+}
+
+/**
+ * Measure the pixel value of any CSS length expression (e.g. "10em", "100vw", "100dvh", "50%", "auto")
+ * for a given element & property without visibly disturbing layout.
+ */
+export function measureCssLengthPx(el: Element, prop: string, cssVal: string): number | null {
+  if (typeof getComputedStyle !== 'function') return null;
+  const htmlEl = el as HTMLElement;
+  if (!htmlEl.style) return null;
+  const kebab = prop.startsWith('--') ? prop : prop.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
+  const prevInline = htmlEl.style.getPropertyValue(kebab);
+  const prevPriority = htmlEl.style.getPropertyPriority(kebab);
+  try {
+    htmlEl.style.setProperty(kebab, cssVal);
+    const computed = getComputedStyle(el).getPropertyValue(kebab);
+    const px = Number.parseFloat(computed);
+    return Number.isFinite(px) ? px : null;
+  } finally {
+    if (prevInline) htmlEl.style.setProperty(kebab, prevInline, prevPriority);
+    else htmlEl.style.removeProperty(kebab);
+  }
 }
 
 export function renderTransform(el: Element, st: TransformState): void {
@@ -301,14 +325,30 @@ export function setProperty(target: unknown, prop: string, value: unknown): void
   if (TRANSFORM_PROPS.has(canon)) {
     const st = getTransformState(el);
     switch (canon) {
-      case 'x':
-        st.x = parseNum(value);
-        st.xUnit = typeof value === 'string' && getUnit(value) ? getUnit(value) : 'px';
+      case 'x': {
+        const u = typeof value === 'string' ? getUnit(value) : '';
+        if (u === '%') {
+          st.xPercent = parseNum(value);
+          st.x = 0;
+          st.xUnit = 'px';
+        } else {
+          st.x = parseNum(value);
+          st.xUnit = u || 'px';
+        }
         break;
-      case 'y':
-        st.y = parseNum(value);
-        st.yUnit = typeof value === 'string' && getUnit(value) ? getUnit(value) : 'px';
+      }
+      case 'y': {
+        const u = typeof value === 'string' ? getUnit(value) : '';
+        if (u === '%') {
+          st.yPercent = parseNum(value);
+          st.y = 0;
+          st.yUnit = 'px';
+        } else {
+          st.y = parseNum(value);
+          st.yUnit = u || 'px';
+        }
         break;
+      }
       case 'z':
         st.z = parseNum(value);
         st.zUnit = typeof value === 'string' && getUnit(value) ? getUnit(value) : 'px';

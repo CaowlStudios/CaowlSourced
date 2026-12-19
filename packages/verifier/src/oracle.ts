@@ -267,7 +267,12 @@ async function collectTelemetry(
     > = {};
 
     for (const sel of sels) {
-      const el = document.querySelector(sel);
+      let el: Element | null = null;
+      try {
+        el = document.querySelector(sel);
+      } catch {
+        el = null;
+      }
       if (!el) {
         out[sel] = {
           found: false,
@@ -537,14 +542,22 @@ function evaluateGates(
     summary: overflowMismatch ? 'Horizontal overflow mismatch detected' : 'Overflow & viewport parity clean',
   };
 
+  // G6: Fail on ANY JS exception or ANY error not identically caused by offline demo media on the reference page
+  const refErrSet = new Set(refRun.manifest.consoleErrors);
+  const JS_EXCEPTION_RE = /\b(?:TypeError|ReferenceError|SyntaxError|RangeError|URIError|EvalError|Error:)\b/;
+  const actionableErrors = candRun.manifest.consoleErrors.filter((err) => {
+    if (JS_EXCEPTION_RE.test(err) && !/NotSupportedError/.test(err)) return true;
+    return !refErrSet.has(err);
+  });
+
   const g6: GateOutcome = {
     id: 'G6',
     name: 'Runtime Hygiene (Console Errors)',
-    passed: candRun.manifest.consoleErrors.length === 0,
+    passed: actionableErrors.length === 0,
     summary:
-      candRun.manifest.consoleErrors.length === 0
+      actionableErrors.length === 0
         ? '0 candidate console/page errors'
-        : `${candRun.manifest.consoleErrors.length} error(s): ${candRun.manifest.consoleErrors[0]}`,
+        : `${actionableErrors.length} error(s): ${actionableErrors[0]}`,
   };
 
   const gates = [g1, g2, g3, g4, g5, g6];
@@ -577,6 +590,23 @@ function angleDeltaDeg(a: number, b: number): number {
 
 function round4(n: number): number {
   return Math.round(n * 10000) / 10000;
+}
+
+/** Extract up to 8 real CSS selectors referenced by the component's JS so G2/G3 measure moving descendants. */
+function discoverTargetSelectors(js: string): string[] {
+  const found = new Set<string>(['#caowl-root > *']);
+  const pat = /(?:querySelector(?:All)?|gsap\.(?:to|from|fromTo|set)|toArray)\s*\(\s*(?:'([^']+)'|"([^"]+)")/g;
+  for (const m of js.matchAll(pat)) {
+    const sel = (m[1] ?? m[2])?.trim();
+    if (!sel || sel.length > 80 || /[:*>]/.test(sel) || sel.includes('${')) continue;
+    // Verify balanced brackets
+    const opens = (sel.match(/\[/g) ?? []).length;
+    const closes = (sel.match(/\]/g) ?? []).length;
+    if (opens !== closes) continue;
+    if (/^[.#\[]/.test(sel)) found.add(sel);
+    if (found.size >= 8) break;
+  }
+  return Array.from(found);
 }
 
 /**
@@ -614,7 +644,7 @@ export function buildDefaultTransitionSpec(component: ComponentInput): Transitio
     componentId: component.id,
     viewport: { width: 1280, height: 800 },
     scrollHeightPx: usesScroll ? 2800 : undefined,
-    trackedSelectors: ['#caowl-root > *'],
+    trackedSelectors: discoverTargetSelectors(component.js),
     actions,
   };
 }

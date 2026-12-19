@@ -3,7 +3,7 @@
  * Uses Pointer Events with setPointerCapture, rolling velocity tracking, exponential throw decay,
  * bounds clamping + edgeResistance, snap targets, and unified wheel/touch/pointer gesture intent.
  */
-import { getActiveContext, to, type Tween } from '../engine.js';
+import { getActiveContext, to, type BaseAnimation } from '../engine.js';
 import { getProperty, setProperty } from '../transforms.js';
 import { clamp, parseNum, snap as snapUtil, toArray } from '../utils.js';
 
@@ -57,7 +57,7 @@ export class DragControllerInstance {
   private startValY = 0;
   private startRot = 0;
   private lastSamples: Array<{ t: number; x: number; y: number }> = [];
-  private throwTween: Tween | null = null;
+  private throwTween: BaseAnimation | null = null;
   private hasMoved = false;
 
   constructor(target: HTMLElement, vars: DragVars = {}) {

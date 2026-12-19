@@ -21,6 +21,7 @@ jobs:
       - run: pnpm --filter @caowlsourced/core build
       - run: pnpm typecheck
       - run: pnpm --filter @caowlsourced/core test
+      - run: pnpm --filter @caowlsourced/compiler test
       - run: npx playwright-core install chromium --with-deps
       - run: pnpm --filter @caowlsourced/verifier test
       - run: pnpm --filter @caowlsourced/cli test

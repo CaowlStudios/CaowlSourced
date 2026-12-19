@@ -94,6 +94,7 @@ export class TextSplitterInstance {
     const wantChars = types.has('chars');
     const wantWords = types.has('words') || wantChars;
     const wantLines = types.has('lines');
+    const needTempWords = wantLines && !wantWords;
     const tag = this.vars.tag ?? 'div';
 
     for (const el of this.elements) {
@@ -115,11 +116,13 @@ export class TextSplitterInstance {
             frag.appendChild(document.createTextNode(part));
             continue;
           }
-          if (wantWords) {
+          if (wantWords || needTempWords) {
             const wEl = document.createElement(tag);
             wEl.style.display = 'inline-block';
             wEl.style.position = 'relative';
-            if (this.vars.wordsClass) wEl.className = this.vars.wordsClass.replace('++', String(builtWords.length + 1));
+            if (wantWords && this.vars.wordsClass) {
+              wEl.className = this.vars.wordsClass.replace('++', String(builtWords.length + 1));
+            }
             if (this.vars.aria !== 'none') wEl.setAttribute('aria-hidden', 'true');
             if (wantChars) {
               for (const ch of segmentGraphemes(part)) {
@@ -134,7 +137,7 @@ export class TextSplitterInstance {
             } else {
               wEl.textContent = part;
             }
-            if (this.vars.mask === 'words') {
+            if (wantWords && this.vars.mask === 'words') {
               const mask = document.createElement(tag);
               mask.style.display = 'inline-block';
               mask.style.overflow = 'clip';
@@ -163,7 +166,7 @@ export class TextSplitterInstance {
       };
 
       walk(el);
-      this.words.push(...builtWords);
+      if (wantWords) this.words.push(...builtWords);
       this.chars.push(...builtChars);
 
       // Group words into visual lines using rendered boundingClientRect().top
@@ -191,9 +194,13 @@ export class TextSplitterInstance {
           lineEl.style.display = 'block';
           lineEl.style.position = 'relative';
           if (this.vars.linesClass) lineEl.className = this.vars.linesClass.replace('++', String(li + 1));
-          for (let wi = 0; wi < grp.length; wi++) {
-            lineEl.appendChild(grp[wi]!);
-            if (wi < grp.length - 1) lineEl.appendChild(document.createTextNode(' '));
+          if (needTempWords) {
+            lineEl.textContent = grp.map((w) => w.textContent ?? '').join(' ');
+          } else {
+            for (let wi = 0; wi < grp.length; wi++) {
+              lineEl.appendChild(grp[wi]!);
+              if (wi < grp.length - 1) lineEl.appendChild(document.createTextNode(' '));
+            }
           }
           if (this.vars.mask === 'lines') {
             const mask = document.createElement(tag);
@@ -228,11 +235,12 @@ export class TextSplitterInstance {
     this.ro = null;
     this.restoreDom();
   }
+
+  public static create(target: string | Element | Element[], vars?: TextSplitterVars): TextSplitterInstance {
+    return new TextSplitterInstance(target, vars);
+  }
 }
 
-export const TextSplitter = {
-  name: 'TextSplitter',
-  create(target: string | Element | Element[], vars?: TextSplitterVars): TextSplitterInstance {
-    return new TextSplitterInstance(target, vars);
-  },
-};
+export const TextSplitter = Object.assign(TextSplitterInstance, {
+  pluginName: 'TextSplitter',
+});

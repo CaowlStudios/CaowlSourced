@@ -16,6 +16,7 @@ import { parseEase, type EaseFn } from './eases.js';
 import {
   canonicalProp,
   getProperty,
+  measureCssLengthPx,
   resolveRelativeValue,
   setProperty,
   TRANSFORM_PROPS,
@@ -133,22 +134,21 @@ class Ticker {
     this.time = (now - this.startNow) / 1000;
     this.frame++;
 
-    // Advance all root active animations when virtual/real time has actually elapsed
+    // Advance animations and custom ticker listeners only when time has actually elapsed (never pass dtMs === 0)
     if (dtMs > 0) {
       const snapshot = Array.from(activeAnimations);
       for (const anim of snapshot) {
         if (anim.parent || anim._paused || anim._killed) continue;
         anim._step(dtMs / 1000);
       }
-    }
 
-    // Fire custom ticker listeners
-    const cbs = this.callbacks.slice();
-    for (const cb of cbs) {
-      try {
-        cb(this.time, dtMs, this.frame);
-      } catch (err) {
-        console.error('[open-motion ticker]', err);
+      const cbs = this.callbacks.slice();
+      for (const cb of cbs) {
+        try {
+          cb(this.time, dtMs, this.frame);
+        } catch (err) {
+          console.error('[open-motion ticker]', err);
+        }
       }
     }
 
@@ -247,6 +247,37 @@ export abstract class BaseAnimation {
   public repeat(value?: number): number | this {
     if (value === undefined) return this._repeat;
     this._repeat = value;
+    return this;
+  }
+
+  public yoyo(): boolean;
+  public yoyo(value: boolean): this;
+  public yoyo(value?: boolean): boolean | this {
+    if (value === undefined) return this._yoyo;
+    this._yoyo = value;
+    return this;
+  }
+
+  public totalTime(): number;
+  public totalTime(value: number, suppressEvents?: boolean): this;
+  public totalTime(value?: number, suppressEvents = false): number | this {
+    if (value === undefined) return this._totalTime;
+    this.renderAt(value, suppressEvents);
+    return this;
+  }
+
+  public iteration(): number;
+  public iteration(value: number): this;
+  public iteration(value?: number): number | this {
+    if (value === undefined) return this._iteration + 1;
+    const cycle = this._duration + this._repeatDelay;
+    this.renderAt(Math.max(0, value - 1) * cycle, false);
+    return this;
+  }
+
+  public eventCallback(type: string, callback?: ((...args: unknown[]) => void) | null): unknown {
+    if (arguments.length === 1) return this.vars[type];
+    this.vars[type] = callback ?? undefined;
     return this;
   }
 
@@ -457,6 +488,11 @@ export class Tween extends BaseAnimation {
         : parseEase(mergedVars.yoyoEase as string | EaseFn)
       : null;
 
+    // Handle overwrite: true BEFORE tracking `this` so we never kill the tween we just created!
+    if (mergedVars.overwrite === true) {
+      for (const tgt of this.targets) killTweensOf(tgt);
+    }
+
     // Save initial inline style attributes for complete revert()
     for (const tgt of this.targets) {
       if (typeof Element !== 'undefined' && tgt instanceof Element) {
@@ -471,11 +507,6 @@ export class Tween extends BaseAnimation {
     this.startOffsets = this.computeStaggerOffsets(mergedVars.stagger);
     const maxStagger = this.startOffsets.length > 0 ? Math.max(...this.startOffsets) : 0;
     this._duration = this._duration + maxStagger;
-
-    // Handle overwrite immediately if true
-    if (mergedVars.overwrite === true) {
-      for (const tgt of this.targets) killTweensOf(tgt);
-    }
 
     // Match GSAP's lazy batching: `set` applies immediately; `from`/`fromTo` apply on first tick
     // unless `immediateRender: true` or `lazy: false` is explicitly specified.
@@ -507,6 +538,24 @@ export class Tween extends BaseAnimation {
       this._totalTime = -this._delay;
       activeAnimations.add(this);
       ticker.wake();
+    }
+  }
+
+  public _wantsImmediateRender(): boolean {
+    if (this.toVars.immediateRender === false) return false;
+    return this.kind === 'from' || this.kind === 'fromTo' || this.toVars.immediateRender === true;
+  }
+
+  public _applyImmediateStart(): void {
+    if (this._killed || this.initialized) return;
+    this.ensureInitialized();
+    this.applyProgress(0);
+  }
+
+  public _killProps(target: object, canonProps: Set<string>): void {
+    this.propTweens = this.propTweens.filter((pt) => !(pt.target === target && canonProps.has(pt.canon)));
+    if (this.initialized && this.propTweens.length === 0) {
+      this.kill();
     }
   }
 
@@ -608,7 +657,7 @@ export class Tween extends BaseAnimation {
           toVal = currentVal;
         } else if (this.kind === 'set') {
           const v = resolveRelativeValue(currentVal, evalVal(endRaw));
-          fromVal = v;
+          fromVal = currentVal;
           toVal = v;
         } else {
           // 'to'
@@ -633,10 +682,26 @@ export class Tween extends BaseAnimation {
           continue;
         }
 
-        // Choose numeric, color, or template interpolator
+        // Choose numeric, color, auto/mixed-unit length, or template interpolator
         const fromUnit = typeof fromVal === 'string' ? getUnit(fromVal) : '';
         const toUnit = typeof toVal === 'string' ? getUnit(toVal) : '';
         const targetUnit = toUnit || fromUnit;
+        const isDom = typeof Element !== 'undefined' && target instanceof Element;
+        const isAutoDim =
+          isDom &&
+          (rawKey === 'height' || rawKey === 'width') &&
+          (String(toVal).trim() === 'auto' || String(fromVal).trim() === 'auto');
+        const isMixedCssUnit =
+          isDom &&
+          !TRANSFORM_PROPS.has(canon) &&
+          !rawKey.startsWith('--') &&
+          fromUnit !== toUnit &&
+          (toUnit !== '' || fromUnit !== '') &&
+          typeof fromVal !== 'undefined' &&
+          typeof toVal !== 'undefined' &&
+          !isColorString(fromVal) &&
+          !isColorString(toVal) &&
+          /^(?:width|height|minWidth|maxWidth|minHeight|maxHeight|top|left|right|bottom|fontSize|padding|margin|gap|borderRadius)/i.test(rawKey);
 
         let applyFn: (p: number) => void;
         if (isColorString(fromVal) || isColorString(toVal)) {
@@ -644,6 +709,27 @@ export class Tween extends BaseAnimation {
           const tStr = isColorString(toVal) ? toVal : 'rgba(0,0,0,0)';
           const interp = interpolate(fStr, tStr) as (p: number) => string;
           applyFn = (p) => setProperty(target, rawKey, interp(p));
+        } else if (isAutoDim || isMixedCssUnit) {
+          const el = target as Element;
+          const fPx =
+            typeof fromVal === 'number'
+              ? fromVal
+              : (measureCssLengthPx(el, rawKey, String(fromVal)) ?? parseNum(fromVal));
+          const tPx =
+            typeof toVal === 'number'
+              ? toVal
+              : (measureCssLengthPx(el, rawKey, String(toVal)) ?? parseNum(toVal));
+          const endStr = String(toVal);
+          const startStr = String(fromVal);
+          applyFn = (p) => {
+            if (p >= 1) {
+              setProperty(target, rawKey, typeof toVal === 'number' ? toVal : endStr);
+            } else if (p <= 0 && !isAutoDim) {
+              setProperty(target, rawKey, typeof fromVal === 'number' ? fromVal : startStr);
+            } else {
+              setProperty(target, rawKey, `${fPx + (tPx - fPx) * p}px`);
+            }
+          };
         } else if (
           TRANSFORM_PROPS.has(canon) ||
           canon === 'autoAlpha' ||
@@ -670,7 +756,7 @@ export class Tween extends BaseAnimation {
     }
   }
 
-  private applyProgress(localTime: number): void {
+  private applyProgress(localTime: number, forceStart = false): void {
     const n = this.targets.length;
     const maxStagger = this.startOffsets.length > 0 ? Math.max(...this.startOffsets) : 0;
     const singleDur = Math.max(0, this._duration - maxStagger);
@@ -683,7 +769,9 @@ export class Tween extends BaseAnimation {
       const ti = targetIdxMap.get(pt.target) ?? 0;
       const offset = this.startOffsets[ti] ?? 0;
       let rawP: number;
-      if (singleDur <= 0) {
+      if (forceStart) {
+        rawP = 0;
+      } else if (singleDur <= 0) {
         rawP = localTime >= offset ? 1 : 0;
       } else {
         rawP = (localTime - offset) / singleDur;
@@ -698,6 +786,10 @@ export class Tween extends BaseAnimation {
   public renderAt(rawTotalTime: number, suppressEvents = false): void {
     if (this._killed) return;
     if (rawTotalTime < 0) {
+      if (this._started && this.initialized) {
+        this._time = 0;
+        this.applyProgress(0, true);
+      }
       this._totalTime = rawTotalTime;
       return;
     }
@@ -736,7 +828,7 @@ export class Tween extends BaseAnimation {
       if (!suppressEvents) this.fireCallback('onStart');
     }
 
-    this.applyProgress(dur > 0 ? localTime : 1);
+    this.applyProgress(dur > 0 ? localTime : 1, dur === 0 && rawTotalTime === 0 && this.kind === 'set' && Boolean(this.parent) && this._startTime > 0);
 
     if (!suppressEvents) {
       if (iteration !== prevIter && iteration > 0) this.fireCallback('onRepeat');
@@ -804,32 +896,33 @@ export class Timeline extends BaseAnimation {
     if (typeof pos === 'number') return Math.max(0, pos);
     const s = String(pos).trim();
 
-    // Relative to end: "+=0.2", "-=0.2"
-    const relEnd = s.match(/^([+-])=([\d.]+)(%)?$/);
+    // Relative to end: "+=0.2", "-=0.2", "+=50%"
+    const relEnd = s.match(/^([+-])=\s*([\d.]+)(%)?$/);
     if (relEnd?.[1] && relEnd[2]) {
       const val = Number.parseFloat(relEnd[2]);
       const delta = relEnd[3] ? (val / 100) * (this.recentChild?.totalDuration() ?? this._duration) : val;
       return Math.max(0, this._duration + (relEnd[1] === '+' ? delta : -delta));
     }
 
-    // Relative to recent child start "<" or end ">"
-    const arrow = s.match(/^([<>])(?:([+-]?[\d.]+)(%)?)?$/);
+    // Relative to recent child start "<" or end ">" (with optional space: "< 0.5", "<+=0.2", ">-0.1")
+    const arrow = s.match(/^([<>])\s*(?:([+-]?)=?\s*([\d.]+)(%)?)?$/);
     if (arrow?.[1]) {
       const base = this.recentChild
         ? arrow[1] === '<'
           ? this.recentChild._startTime
           : this.recentChild._startTime + this.recentChild.totalDuration()
         : this._duration;
-      if (arrow[2]) {
-        const val = Number.parseFloat(arrow[2]);
-        const delta = arrow[3] ? (val / 100) * (this.recentChild?.totalDuration() ?? 0) : val;
+      if (arrow[3]) {
+        const sign = arrow[2] === '-' ? -1 : 1;
+        const val = sign * Number.parseFloat(arrow[3]);
+        const delta = arrow[4] ? (val / 100) * (this.recentChild?.totalDuration() ?? 0) : val;
         return Math.max(0, base + delta);
       }
       return Math.max(0, base);
     }
 
-    // Label or label+=offset
-    const lblMatch = s.match(/^([a-zA-Z_][\w-]*)(?:([+-])=([\d.]+))?$/);
+    // Label or label+=offset / label-=offset
+    const lblMatch = s.match(/^([a-zA-Z_][\w-]*)(?:\s*([+-])=\s*([\d.]+))?$/);
     if (lblMatch?.[1]) {
       const base = this.labels.get(lblMatch[1]) ?? this._duration;
       if (lblMatch[2] && lblMatch[3]) {
@@ -843,8 +936,33 @@ export class Timeline extends BaseAnimation {
     return Number.isFinite(num) ? Math.max(0, num) : this._duration;
   }
 
-  public add(child: BaseAnimation | (() => void) | string, position?: number | string): this {
+  public override seek(pos: number | string, suppressEvents = false): this {
+    const t = typeof pos === 'number' ? pos : this.resolvePosition(pos);
+    return this.time(t, suppressEvents);
+  }
+
+  public getLabelTime(label: string): number {
+    return this.labels.get(label) ?? -1;
+  }
+
+  private scheduleScrollSync(): void {
+    const st = this.scrollTrigger as { syncAnimation?: () => void } | null;
+    if (!st?.syncAnimation || this._scrollSyncScheduled) return;
+    this._scrollSyncScheduled = true;
+    queueMicrotask(() => {
+      this._scrollSyncScheduled = false;
+      if (!this._killed) st.syncAnimation?.();
+    });
+  }
+
+  private _scrollSyncScheduled = false;
+
+  public add(child: BaseAnimation | BaseAnimation[] | (() => void) | string, position?: number | string): this {
     const start = this.resolvePosition(position);
+    if (Array.isArray(child)) {
+      for (const item of child) this.add(item, start);
+      return this;
+    }
     if (typeof child === 'string') {
       this.labels.set(child, start);
       return this;
@@ -860,6 +978,7 @@ export class Timeline extends BaseAnimation {
     this.recentChild = child;
     const end = child._startTime + child.totalDuration();
     if (end < 1e11 && end > this._duration) this._duration = end;
+    if (this.scrollTrigger) this.scheduleScrollSync();
     return this;
   }
 
@@ -881,12 +1000,12 @@ export class Timeline extends BaseAnimation {
   }
 
   public from(targets: unknown, vars: TweenVars, position?: number | string): this {
-    const tw = new Tween('from', targets, vars, { ...this.defaults, ...vars }, false);
+    const tw = new Tween('from', targets, vars, { ...this.defaults, ...vars }, true);
     return this.add(tw, position);
   }
 
   public fromTo(targets: unknown, fromVars: TweenVars, toVars: TweenVars, position?: number | string): this {
-    const tw = new Tween('fromTo', targets, fromVars, { ...this.defaults, ...toVars }, false);
+    const tw = new Tween('fromTo', targets, fromVars, { ...this.defaults, ...toVars }, true);
     return this.add(tw, position);
   }
 
@@ -982,6 +1101,12 @@ export class Timeline extends BaseAnimation {
     if (!wasStarted) {
       this._started = true;
       if (!suppressEvents) this.fireCallback('onStart');
+      // Initialize immediateRender children (from/fromTo) in order before evaluating localTime
+      for (const child of this.children) {
+        if (!child._killed && child instanceof Tween && child._wantsImmediateRender()) {
+          child._applyImmediateStart();
+        }
+      }
     }
 
     for (const child of this.children) {
@@ -989,7 +1114,7 @@ export class Timeline extends BaseAnimation {
       if (localTime >= child._startTime) {
         child.renderAt(localTime - child._startTime, suppressEvents);
       } else if (child._started) {
-        child.renderAt(0, suppressEvents);
+        child.renderAt(-0.0001, suppressEvents);
       }
     }
 
@@ -1073,6 +1198,16 @@ export class MotionContext {
       }
     }
     return undefined;
+  }
+
+  /** Settle all non-zero animations to their readable end state and pause (used on Quill editor canvas at rest). */
+  public settle(): void {
+    for (const anim of this.animations) {
+      if (anim._killed || anim._duration <= 0) continue;
+      try {
+        anim.progress(1, true).pause();
+      } catch { /* ignore */ }
+    }
   }
 
   public revert(): void {
@@ -1168,7 +1303,26 @@ export class MatchMediaController {
 }
 
 // --- Public API Functions ---
-export function to(targets: unknown, vars: TweenVars): Tween {
+export function to(targets: unknown, vars: TweenVars): Tween | Timeline {
+  if (Array.isArray(vars.keyframes) && vars.keyframes.length > 0) {
+    const tl = new Timeline({
+      delay: vars.delay,
+      repeat: vars.repeat,
+      repeatDelay: vars.repeatDelay,
+      yoyo: vars.yoyo,
+      scrollTrigger: vars.scrollTrigger ?? vars.scrollDriver,
+      onStart: vars.onStart,
+      onUpdate: vars.onUpdate,
+      onComplete: vars.onComplete,
+    });
+    const frames = vars.keyframes as TweenVars[];
+    const totalDur = parseNum(vars.duration, 0.5);
+    const eachDur = totalDur / frames.length;
+    for (const kf of frames) {
+      tl.to(targets, { duration: eachDur, ease: vars.ease, ...kf });
+    }
+    return tl;
+  }
   return new Tween('to', targets, null, vars);
 }
 
@@ -1198,16 +1352,18 @@ export function delayedCall(delaySec: number, callback: (...args: unknown[]) => 
 
 export function killTweensOf(targets: unknown, props?: string): void {
   const arr = toArray(targets, currentContext()?.scope ?? undefined);
-  const propList = props ? props.split(',').map((s) => canonicalProp(s.trim())) : null;
+  const propSet = props
+    ? new Set(props.split(',').map((s) => canonicalProp(s.trim())).filter(Boolean))
+    : null;
   for (const tgt of arr) {
     if (!tgt || typeof tgt !== 'object') continue;
     const set = tweensByTarget.get(tgt);
     if (!set) continue;
     for (const tw of Array.from(set)) {
-      if (!propList) {
+      if (!propSet) {
         tw.kill();
       } else {
-        tw.invalidate();
+        tw._killProps(tgt, propSet);
       }
     }
   }
@@ -1270,6 +1426,35 @@ export function defaults(vars: TweenVars): TweenVars {
 
 export function config(): void { /* no-op */ }
 
+/**
+ * Run `fn` immediately if the DOM is already ready (e.g. inside React `useLayoutEffect` or
+ * Quill section mount), or wait for `DOMContentLoaded` if loaded early in `<head>`.
+ */
+export function onReady(fn: () => void): void {
+  const activeCtx = currentContext();
+  const run = () => {
+    if (activeCtx) activeCtx.add(fn);
+    else fn();
+  };
+  if (typeof document === 'undefined' || document.readyState !== 'loading') {
+    run();
+  } else {
+    const listener = () => run();
+    document.addEventListener('DOMContentLoaded', listener, { once: true });
+    activeCtx?.trackCleanup(() => document.removeEventListener('DOMContentLoaded', listener));
+  }
+}
+
+export const effects: Record<string, (targets: unknown, config?: TweenVars) => unknown> = {};
+
+export function registerEffect(cfg: {
+  name: string;
+  effect: (targets: unknown, config: TweenVars) => unknown;
+  defaults?: TweenVars;
+}): void {
+  effects[cfg.name] = (targets, vars = {}) => cfg.effect(targets, { ...(cfg.defaults ?? {}), ...vars });
+}
+
 export function registerPlugin(...plugins: Array<EnginePlugin | unknown>): void {
   for (const p of plugins) {
     if (!p || typeof p !== 'object') continue;
@@ -1316,6 +1501,9 @@ export interface OpenMotionAPI {
   matchMedia: typeof matchMedia;
   defaults: typeof defaults;
   config: typeof config;
+  onReady: typeof onReady;
+  registerEffect: typeof registerEffect;
+  effects: typeof effects;
   registerPlugin: typeof registerPlugin;
   parseEase: typeof parseEase;
   ticker: typeof ticker;
@@ -1340,6 +1528,9 @@ export const openMotion: OpenMotionAPI = {
   matchMedia,
   defaults,
   config,
+  onReady,
+  registerEffect,
+  effects,
   registerPlugin,
   parseEase,
   ticker,

@@ -185,7 +185,11 @@ const GSAP_FORBIDDEN_PATTERNS: Array<{ name: string; regex: RegExp }> = [
 
 /** Static anti-cheat scan verifying candidate code contains zero GSAP imports, globals, or CDN URLs. */
 export function scanSourceForGsap(js: string, html: string): string[] {
-  const combined = `${html}\n${js}`;
+  // Strip JS comments so explanatory comments never cause false-positive G1 failures
+  const strippedJs = js
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:\\])\/\/[^\n]*/g, '$1');
+  const combined = `${html}\n${strippedJs}`;
   const hits: string[] = [];
   for (const p of GSAP_FORBIDDEN_PATTERNS) {
     if (p.regex.test(combined)) hits.push(p.name);

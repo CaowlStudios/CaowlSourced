@@ -40,7 +40,7 @@ export const VIRTUAL_CLOCK_INIT_SCRIPT = `(() => {
     origPerf.now = () => nowMs;
   }
 
-  Date.now = () => ORIGIN_EPOCH + Math.floor(nowMs);
+  Date.now = () => ORIGIN_EPOCH + Math.round(nowMs);
 
   // Override rAF
   window.requestAnimationFrame = (cb) => {

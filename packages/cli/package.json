@@ -9,7 +9,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "bench": "tsx src/cli.ts bench",
-    "test": "tsx src/cli.ts --help"
+    "convert": "tsx src/cli.ts convert",
+    "test": "tsx src/e2e.test.ts"
   },
   "dependencies": {
     "@caowlsourced/compiler": "workspace:*",

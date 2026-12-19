@@ -83,7 +83,16 @@ async function runSide(
         await route.fulfill({ status: 200, contentType: 'text/css', body: '' });
         return;
       }
+      if (resType === 'media') {
+        await route.fulfill({ status: 204, body: '' });
+        return;
+      }
       await route.abort('blockedbyclient');
+      return;
+    }
+    // Fulfill relative missing demo image/font paths served from the local sandbox origin
+    if (reqUrl.startsWith('http://127.0.0.1:') && resType === 'image') {
+      await route.fulfill({ status: 200, contentType: 'image/svg+xml', body: PLACEHOLDER_SVG });
       return;
     }
     loadedResources.push(reqUrl);
@@ -352,6 +361,7 @@ export async function verifyTwin(
     });
     const candHtml = buildHarnessHtml(candidate, {
       includeLocalGsap: selfPassMode,
+      includeOpenMotion: !selfPassMode && /__openMotion/.test(candidate.js),
       scrollHeightPx: spec.scrollHeightPx,
     });
     sandbox.setPages(refHtml, candHtml);

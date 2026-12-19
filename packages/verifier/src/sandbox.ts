@@ -63,8 +63,20 @@ export interface SandboxServer {
  * Local in-process HTTP server serving Reference (`/ref`) and Candidate (`/cand`) harnesses
  * plus local GSAP UMD bundles (`/__gsap/*`) for offline, deterministic Reference execution.
  */
+function resolveOpenMotionBundle(): string | null {
+  const candidates = [
+    path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../core/dist/open-motion.browser.js'),
+    path.resolve(process.cwd(), 'packages/core/dist/open-motion.browser.js'),
+  ];
+  for (const c of candidates) {
+    if (existsSync(c)) return c;
+  }
+  return null;
+}
+
 export async function startSandboxServer(): Promise<SandboxServer> {
   const gsapDist = resolveGsapDistDir();
+  const omBundlePath = resolveOpenMotionBundle();
   let refPageHtml = '<!doctype html><html><body></body></html>';
   let candPageHtml = '<!doctype html><html><body></body></html>';
 
@@ -78,6 +90,11 @@ export async function startSandboxServer(): Promise<SandboxServer> {
     if (urlPath === '/cand') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       res.end(candPageHtml);
+      return;
+    }
+    if (urlPath.startsWith('/__open-motion/') && omBundlePath && existsSync(omBundlePath)) {
+      res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+      res.end(readFileSync(omBundlePath));
       return;
     }
     if (urlPath.startsWith('/__gsap/') && gsapDist) {
@@ -112,10 +129,14 @@ export async function startSandboxServer(): Promise<SandboxServer> {
 /** Build a self-contained deterministic HTML harness for either the Reference or Candidate component. */
 export function buildHarnessHtml(
   component: ComponentInput,
-  options: { includeLocalGsap: boolean; scrollHeightPx?: number },
+  options: { includeLocalGsap: boolean; includeOpenMotion?: boolean; scrollHeightPx?: number },
 ): string {
   const gsapDist = resolveGsapDistDir();
   const scriptTags: string[] = [];
+
+  if (options.includeOpenMotion) {
+    scriptTags.push('<script src="/__open-motion/open-motion.browser.js"></script>');
+  }
 
   if (options.includeLocalGsap) {
     scriptTags.push('<script src="/__gsap/gsap.min.js"></script>');

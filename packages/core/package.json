@@ -4,10 +4,23 @@
   "type": "module",
   "license": "MIT",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./eases": "./src/eases.ts",
+    "./utils": "./src/utils.ts",
+    "./scroll-driver": "./src/plugins/scroll-trigger.ts",
+    "./custom-curve": "./src/plugins/custom-ease.ts",
+    "./text-splitter": "./src/plugins/split-text.ts",
+    "./layout-flip": "./src/plugins/flip.ts",
+    "./draggable": "./src/plugins/draggable.ts",
+    "./extras": "./src/plugins/extras.ts",
+    "./browser": "./dist/open-motion.browser.js"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "echo 'Phase 1 core tests pending'"
+    "build": "esbuild src/browser.ts --bundle --format=iife --target=es2022 --outfile=dist/open-motion.browser.js && esbuild src/browser.ts --bundle --format=iife --minify --target=es2022 --outfile=dist/open-motion.browser.min.js",
+    "test": "tsx src/core.test.ts"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
   }
 }
